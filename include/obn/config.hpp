@@ -104,6 +104,13 @@ struct Settings {
     // rescue republishes). Off (default) = byte-identical legacy string form.
     bool exp_numeric_sequence_id      = false;
 
+    // Add "c_type":"studio" and "c_capability":1 to the
+    // security/app_cert_install request, as Bambu Studio does. An H3C
+    // (firmware 01.01.03.00) raises HMS 0500-0500-0001-0031 ("Studio / Suite
+    // is not compatible") after every install without them, and rejects
+    // signed print commands from that certificate. On by default.
+    bool app_cert_install_studio_tag  = true;
+
     // Slicer signing key and app-cert provisioning files.
     // Empty = look for the corresponding file in config_dir:
     //   slicer_key_pem  -> slicer_key.pem
