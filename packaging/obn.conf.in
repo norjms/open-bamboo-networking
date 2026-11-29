@@ -187,6 +187,13 @@ filter_mqtt_hms_65543 = 1
 
 exp_numeric_sequence_id = 0
 
+# app_cert_install_studio_tag = 1: add "c_type":"studio" and
+#   "c_capability":1 to the app certificate install request, as Bambu
+#   Studio does. Without them an H3C raises HMS 0500-0500-0001-0031
+#   ("Studio / Suite is not compatible") and rejects signed print
+#   commands. Takes effect the next time the slicer starts.
+app_cert_install_studio_tag = 1
+
 
 # --- Cloud ----------------------------------------------------------
 #
