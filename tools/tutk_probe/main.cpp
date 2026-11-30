@@ -11,7 +11,9 @@
 #include <dlfcn.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -180,6 +182,28 @@ void print_ctrl_reply(const Bambu_Sample& s)
     if (tail) std::fprintf(stderr, "             (+%zu binary bytes)\n", tail);
 }
 
+// Set by SIGTERM/SIGINT/SIGHUP. The loops below check it, so the probe still
+// calls Bambu_Close: a camera that was not closed keeps its one live-view
+// session taken for half a minute or more, and the next viewer's StartStream
+// then waits until it gives up.
+std::atomic<bool> g_stop{false};
+
+void on_stop_signal(int) { g_stop.store(true); }
+
+void install_stop_handlers()
+{
+    struct sigaction sa{};
+    sa.sa_handler = on_stop_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGHUP, &sa, nullptr);
+    // A reader that goes away (ffmpeg ends) makes fwrite fail instead of
+    // killing the probe before it closes the camera.
+    std::signal(SIGPIPE, SIG_IGN);
+}
+
 template <typename LastError>
 int run_ctrl(Bambu_Tunnel tnl, const std::vector<std::string>& reqs, int seconds,
              const std::string& dump_path, LastError last_error)
@@ -194,7 +218,7 @@ int run_ctrl(Bambu_Tunnel tnl, const std::vector<std::string>& reqs, int seconds
         rc = g_api.start_stream_ex(tnl, kCtrlType);
         if (rc != Bambu_would_block) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    } while (std::chrono::steady_clock::now() < start_deadline);
+    } while (!g_stop.load() && std::chrono::steady_clock::now() < start_deadline);
     std::fprintf(stderr, "[%6lld ms] Bambu_StartStreamEx(CTRL) rc=%d %s\n",
                  ms_since_start(), rc, last_error().c_str());
     if (rc != Bambu_success) {
@@ -220,7 +244,7 @@ int run_ctrl(Bambu_Tunnel tnl, const std::vector<std::string>& reqs, int seconds
     FILE* dump = dump_path.empty() ? nullptr : std::fopen(dump_path.c_str(), "wb");
     int replies = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-    while (std::chrono::steady_clock::now() < deadline) {
+    while (!g_stop.load() && std::chrono::steady_clock::now() < deadline) {
         Bambu_Sample s{};
         rc = g_api.read_sample(tnl, &s);
         if (rc == Bambu_would_block) {
@@ -344,6 +368,7 @@ int main(int argc, char** argv)
     std::fprintf(stderr, "tutk_probe: lib=%s\n", lib.c_str());
     std::fprintf(stderr, "tutk_probe: url=%s\n", mask_url(url).c_str());
 
+    install_stop_handlers();
     g_t0 = std::chrono::steady_clock::now();
     if (do_init && g_api.init) {
         int rc = g_api.init();
@@ -376,7 +401,7 @@ int main(int argc, char** argv)
         rc = g_api.start_stream(tnl, true);
         if (rc != Bambu_would_block) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    } while (std::chrono::steady_clock::now() < start_deadline);
+    } while (!g_stop.load() && std::chrono::steady_clock::now() < start_deadline);
     const long long stream_ms = ms_since_start();
     std::fprintf(stderr, "[%6lld ms] Bambu_StartStream rc=%d %s\n", stream_ms, rc,
                  last_error().c_str());
@@ -418,7 +443,7 @@ int main(int argc, char** argv)
     int last_rc = Bambu_success;
     // --seconds 0: read until the stream ends or the pipe closes.
     const auto read_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-    while (seconds <= 0 || std::chrono::steady_clock::now() < read_deadline) {
+    while (!g_stop.load() && (seconds <= 0 || std::chrono::steady_clock::now() < read_deadline)) {
         Bambu_Sample s{};
         last_rc = g_api.read_sample(tnl, &s);
         if (last_rc == Bambu_would_block || last_rc == Bambu_buffer_limit) {
@@ -440,6 +465,8 @@ int main(int argc, char** argv)
 
     g_api.close(tnl);
     g_api.destroy(tnl);
+    std::fprintf(stderr, "[%6lld ms] Bambu_Close done%s\n", ms_since_start(),
+                 g_stop.load() ? " (stop signal)" : "");
 
     const double secs = first_sample_ms >= 0 ? (end_ms - first_sample_ms) / 1000.0 : 0.0;
     std::fprintf(dump_stdout ? stderr : stdout, "{\"ok\":%s,\"open_ms\":%lld,\"stream_ms\":%lld,\"first_sample_ms\":%lld,"
