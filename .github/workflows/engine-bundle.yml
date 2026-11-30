@@ -1,6 +1,11 @@
 # OpenPrintHQ engine camera bundle: the networking plugin, libBambuSource and
 # the plugin_runner/tutk_probe tools, built in the engine's base image
 # (python:3.13-slim-trixie) for amd64 and arm64, published as a prerelease.
+#
+# The build script (packaging/engine/build-bundle.sh) lives on the
+# ophq-engine-camera branch, not on master. This copy on master only registers
+# the workflow so it can be run: pick "ophq-engine-camera" in "Use workflow
+# from" when you run it, or it fails at the Build bundle step.
 name: Engine camera bundle
 
 on:
