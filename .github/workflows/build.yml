@@ -30,10 +30,29 @@
 
 name: Build
 
+# One run per change: pushes to master build, and any other branch builds through its
+# pull request, so a branch with a pull request no longer builds twice. Changes that cannot affect the
+# build (docs, other workflows) skip it: each run is about 90 jobs on Linux, Windows and macOS, and a
+# burst of them holds every other repository's GitHub-hosted jobs in the queue.
 on:
   push:
+    branches: [master]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.github/workflows/abi-compat.yml'
+      - '.github/workflows/engine-bundle.yml'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.github/workflows/abi-compat.yml'
+      - '.github/workflows/engine-bundle.yml'
+      - '.github/workflows/release.yml'
 
 permissions:
   contents: read
