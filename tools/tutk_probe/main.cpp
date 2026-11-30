@@ -145,11 +145,14 @@ R"(usage: tutk_probe --url-file PATH|- [--lib PATH] [--seconds N]
   --url-file  file with the bambu:/// URL on its first line ('-' = stdin)
   --lib       libBambuSource.so to load
               (default: ~/.config/BambuStudio/plugins/libBambuSource.so)
-  --seconds   how long to read samples after the stream starts (default 10)
+  --seconds   how long to read samples after the stream starts (default 10);
+              0 reads until the stream ends or the output pipe closes
   --device/--dev-ver/--net-ver/--cli-id/--cli-ver
               appended as &device=...&net_ver=... the way MediaPlayCtrl does
               before handing the URL to the source
   --dump      write raw sample payloads to PATH (inspect with ffprobe);
+              '-' streams them to stdout, flushed per sample, for a pipe
+              into ffmpeg (the summary line then goes to stderr);
               with --ctrl each reply is written as LE32 length + payload
   --no-init   do not call Bambu_Init even if exported
   --quiet-lib do not print the library's own log lines
@@ -404,13 +407,18 @@ int main(int argc, char** argv)
         }
     }
 
+    // --dump - streams the samples to stdout (flushed per sample, for a
+    // pipe into ffmpeg); the summary line then goes to stderr instead.
+    const bool dump_stdout = dump_path == "-";
     FILE* dump = nullptr;
-    if (!dump_path.empty()) dump = std::fopen(dump_path.c_str(), "wb");
+    if (dump_stdout) dump = stdout;
+    else if (!dump_path.empty()) dump = std::fopen(dump_path.c_str(), "wb");
 
     long long samples = 0, bytes = 0, first_sample_ms = -1, keyframes = 0;
     int last_rc = Bambu_success;
+    // --seconds 0: read until the stream ends or the pipe closes.
     const auto read_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-    while (std::chrono::steady_clock::now() < read_deadline) {
+    while (seconds <= 0 || std::chrono::steady_clock::now() < read_deadline) {
         Bambu_Sample s{};
         last_rc = g_api.read_sample(tnl, &s);
         if (last_rc == Bambu_would_block || last_rc == Bambu_buffer_limit) {
@@ -422,16 +430,19 @@ int main(int argc, char** argv)
         ++samples;
         bytes += s.size;
         if (s.flags & 1) ++keyframes;
-        if (dump && s.buffer && s.size > 0) std::fwrite(s.buffer, 1, s.size, dump);
+        if (dump && s.buffer && s.size > 0) {
+            if (std::fwrite(s.buffer, 1, s.size, dump) != static_cast<size_t>(s.size)) break;
+            if (dump_stdout && std::fflush(dump) != 0) break;
+        }
     }
-    if (dump) std::fclose(dump);
+    if (dump && !dump_stdout) std::fclose(dump);
     const long long end_ms = ms_since_start();
 
     g_api.close(tnl);
     g_api.destroy(tnl);
 
     const double secs = first_sample_ms >= 0 ? (end_ms - first_sample_ms) / 1000.0 : 0.0;
-    std::printf("{\"ok\":%s,\"open_ms\":%lld,\"stream_ms\":%lld,\"first_sample_ms\":%lld,"
+    std::fprintf(dump_stdout ? stderr : stdout, "{\"ok\":%s,\"open_ms\":%lld,\"stream_ms\":%lld,\"first_sample_ms\":%lld,"
                 "\"streams\":%d,\"width\":%d,\"height\":%d,\"fps_hint\":%d,"
                 "\"format_type\":%d,\"sub_type\":%d,\"samples\":%lld,\"keyframes\":%lld,"
                 "\"bytes\":%lld,\"measured_fps\":%.1f,\"last_rc\":%d}\n",

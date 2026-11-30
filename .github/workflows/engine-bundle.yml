@@ -1,0 +1,59 @@
+# OpenPrintHQ engine camera bundle: the networking plugin, libBambuSource and
+# the plugin_runner/tutk_probe tools, built in the engine's base image
+# (python:3.13-slim-trixie) for amd64 and arm64, published as a prerelease.
+name: Engine camera bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. engine-bundle-02.08.04.99-abc1234)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: python:3.13-slim-trixie
+    steps:
+      - name: Install checkout prerequisites
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v6
+      - name: Build bundle
+        run: packaging/engine/build-bundle.sh "$PWD/out"
+      - name: Pack
+        run: |
+          name="obn-engine-bundle-linux-${{ matrix.arch }}.tar.gz"
+          tar -C out -czf "$name" bin lib VERSION
+          sha256sum "$name" > "$name.sha256"
+          cat "$name.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.arch }}
+          path: obn-engine-bundle-linux-*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "$TAG" --notes "OpenPrintHQ engine camera bundle built from $GITHUB_SHA."
