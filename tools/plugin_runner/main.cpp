@@ -2354,8 +2354,10 @@ try {
             std::ofstream f(args.camera_url_out, std::ios::trunc);
             ::umask(old);
             f << url << '\n';
+            // Close before saying so: a reader that starts on this event finds the whole URL in the file.
+            f.close();
             emit_event("camera_url_out", {
-                {"path", args.camera_url_out}, {"ok", static_cast<bool>(f)},
+                {"path", args.camera_url_out}, {"ok", !f.fail()},
             });
         }
 
