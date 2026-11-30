@@ -108,6 +108,8 @@ void emit_text(const std::string& kind, const std::string& msg)
 // replies, liveview, security, ...) is logged verbatim.
 std::atomic<bool> g_camera_msg_filter{false};
 std::atomic<int>  g_wait_info_count{0};
+// Set when the printer acknowledged this session's app_cert_install, which stock get_camera_url waits for.
+std::atomic<bool> g_cert_installed{false};
 std::mutex        g_tutk_mu;
 std::string       g_last_tutk_server;
 
@@ -116,6 +118,7 @@ void emit_cloud_message(const std::string& dev_id, const std::string& msg)
     // Stock posts dev_id="" + "wait_info" when it lacks this session's
     // printer cert (Studio GUI_App::process_network_msg).
     if (dev_id.empty() && msg == "wait_info") ++g_wait_info_count;
+    if (msg == "device_cert_installed") g_cert_installed = true;
     if (!g_camera_msg_filter) {
         emit_event("message", { {"dev_id", dev_id}, {"msg", msg} });
         return;
@@ -941,6 +944,16 @@ struct Latch {
 // fires deterministically returns -4 / -4030 inside the plugin (paho
 // reports MQTTASYNC_DISCONNECTED). Studio essentially polls
 // MachineObject::is_connecting() in its event loop; we just block.
+// Polls ``ready`` every 20 ms until it holds or ``max`` passes; returns the milliseconds waited.
+template <class Ready>
+long long wait_until(Ready ready, std::chrono::milliseconds max)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!ready() && std::chrono::steady_clock::now() - t0 < max)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+}
+
 struct ReadyLatch {
     std::mutex              m;
     std::condition_variable cv;
@@ -2217,7 +2230,9 @@ try {
             // Studio's bring-up once the device is subscribed. Stock only
             // publishes app_cert_install after it has seen a full status.
             if (exports.send_message) {
-                std::this_thread::sleep_for(std::chrono::seconds(1));
+                // At most a second, as before, but no longer than the cloud takes to report the printer online.
+                const long long waited = wait_until([&] { return printer_connected.load(); }, std::chrono::seconds(1));
+                emit_event("bringup_wait", { {"ms", waited}, {"printer_connected", printer_connected.load()} });
                 const char* kickstart[] = {
                     R"({"pushing":{"sequence_id":"20000","command":"pushall","version":1,"push_target":1}})",
                     R"({"info":{"sequence_id":"20001","command":"get_version"}})",
@@ -2245,7 +2260,11 @@ try {
                     std::this_thread::sleep_for(std::chrono::seconds(1));
                 }
             });
-            std::this_thread::sleep_for(std::chrono::seconds(3));
+            // Stock get_camera_url answers wait_info until the printer has acknowledged app_cert_install. That
+            // usually takes about a second; a fixed three seconds made every camera mint three seconds slower.
+            // Still at most three seconds, so a printer that never says so is asked exactly as before.
+            const long long waited = wait_until([] { return g_cert_installed.load(); }, std::chrono::seconds(3));
+            emit_event("cert_wait", { {"ms", waited}, {"cert_installed", g_cert_installed.load()} });
         }
 
         const std::string key =
@@ -2335,8 +2354,10 @@ try {
             std::ofstream f(args.camera_url_out, std::ios::trunc);
             ::umask(old);
             f << url << '\n';
+            // Close before saying so: a reader that starts on this event finds the whole URL in the file.
+            f.close();
             emit_event("camera_url_out", {
-                {"path", args.camera_url_out}, {"ok", static_cast<bool>(f)},
+                {"path", args.camera_url_out}, {"ok", !f.fail()},
             });
         }
 
